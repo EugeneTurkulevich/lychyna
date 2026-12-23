@@ -62,6 +62,10 @@ def wrapped_blocks(text):
         nonlocal run
         if len(run) > 1:
             blocks.append("".join(run))
+        if len(run) > 2:
+            # The first piece may not belong to the block (a rule of dashes, the end of a
+            # comment): with it the rest decodes shifted, so the rest is also read alone.
+            blocks.append("".join(run[1:]))
         run = []
 
     for line in text.split("\n") + [""]:
@@ -70,9 +74,10 @@ def wrapped_blocks(text):
         rest = body[len(head):]
         whole = rest in ("", "=", "==")
         if run:
-            if len(head) >= 4:
+            # A last piece may be two characters and padding; added at the end it shifts nothing.
+            if len(head) >= 2:
                 run.append(head)
-                if whole and not rest:
+                if len(head) >= 4 and whole and not rest:
                     continue
             flush()
         tail = body[len(body.rstrip(BASE64_CHARS)):]

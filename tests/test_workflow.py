@@ -452,6 +452,11 @@ SECRET_BLOCK = b"\x30\x82" + b"k" * 28 + b" acme corp" + b"\x01" * 20
 @pytest.mark.parametrize("lines", [
     # A block that begins after an assignment and ends before a quote.
     ['cert = "' + wrapped(SECRET_BLOCK)[0], *wrapped(SECRET_BLOCK)[1:-1], wrapped(SECRET_BLOCK)[-1] + '"'],
+    # A rule of dashes right above the block is base64 by its letters, and not part of it.
+    ["# " + "-" * 77, *wrapped(SECRET_BLOCK + b"\x01" * 40)],
+    ["-" * 60, *wrapped(SECRET_BLOCK + b"\x01" * 40)],
+    # The last line is two characters and padding.
+    wrapped(b"\x30\x82" + b"\x01" * 28 + b"acme"),
     # Two padded blocks one after the other: the first must not shift the second.
     [*wrapped(b"\x30\x82" + b"q" * 41), *wrapped(SECRET_BLOCK)],
 ])

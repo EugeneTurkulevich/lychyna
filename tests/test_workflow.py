@@ -144,6 +144,9 @@ def test_conflicting_edits_become_a_git_conflict(env):
 @pytest.mark.parametrize("text", [
     "BLUEriver", "blue/river", "blue  river", "monarch", "aCmE", "%61cme",
     "\\u0061cme", base64.b64encode(b"host=acme;").decode(), b"xx acme".hex(),
+    # Inside bytes that are not text as a whole, and in a block wrapped over lines.
+    base64.b64encode(b"\xff\xfe\x00host=acme;\xff\x01").decode(), (b"\xff\xfe issued to acme \xff").hex(),
+    "\n".join((lambda s: [s[:44], s[44:]])(base64.b64encode(b"\x30\x82" + b"k" * 28 + b" acme corp" + b"\x01" * 20).decode())),
 ])
 def test_export_refuses_what_it_cannot_hide(env, text):
     r, m, v = env
@@ -396,3 +399,30 @@ def test_capital_mode_hides_the_name_and_leaves_the_ordinary_word(env):
     (v / "policy.toml").write_text(policy + '[[entity]]\nwords = ["садиби", "плюс"]\nmode = "capital"\n')
     with pytest.raises(Stop, match="mode capital is for a name of one word"):
         export(r, m, v, replace=True)
+
+
+def test_verify_refuses_a_link_to_a_folder(env, tmp_path):
+    r, m, v = env
+    export(r, m, v)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "note.txt").write_text("acme\n")
+    (m / "linked").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(Stop, match="linked: not a plain directory"):
+        verify(m, v)
+
+
+@pytest.mark.parametrize("new", ["assets/logo.bin/readme.txt", "assets"])
+def test_import_refuses_a_file_where_the_project_has_a_folder_and_the_reverse(env, new):
+    r, m, v = env
+    (r / "assets").mkdir()
+    (r / "assets" / "logo.bin").write_bytes(b"\0\1\2")
+    commit(r)
+    export(r, m, v)
+    assert not (m / "assets").exists()
+    (m / new).parent.mkdir(parents=True, exist_ok=True)
+    (m / new).write_text("hello\n")
+    commit(m)
+    with pytest.raises(Stop, match="a file and a folder of the project would share this name"):
+        import_changes(r, m, v)
+    assert "import" not in sh(r, "git", "branch", "--list", "*import*").stdout

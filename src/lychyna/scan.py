@@ -27,18 +27,35 @@ def decoded_views(text):
     if "\\u" in text:
         yield "\\u-escaped", re.sub(
             r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
-    for m in re.finditer(r"[A-Za-z0-9+/_-]{8,}={0,2}", text):
-        raw = m.group().rstrip("=").replace("-", "+").replace("_", "/")
+    # A block wrapped over lines (a certificate) is one value: a name may sit across the break.
+    wrapped = [re.sub(r"\s+", "", m.group()) for m in WRAPPED.finditer(text)]
+    for token in [m.group() for m in re.finditer(r"[A-Za-z0-9+/_-]{8,}={0,2}", text)] + wrapped:
+        raw = token.rstrip("=").replace("-", "+").replace("_", "/")
         try:
-            plain = base64.b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError):
+            data = base64.b64decode(raw + "=" * (-len(raw) % 4))
+        except binascii.Error:
             continue
-        yield "base64", plain
+        plain = readable(data)
+        if plain:
+            yield "base64", plain
     for m in re.finditer(r"(?:[0-9a-fA-F]{2}){4,}", text):
-        try:
-            yield "hex", bytes.fromhex(m.group()).decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+        plain = readable(bytes.fromhex(m.group()))
+        if plain:
+            yield "hex", plain
+
+
+WRAPPED = re.compile(r"[A-Za-z0-9+/]{40,}(?:\r?\n[ \t]*[A-Za-z0-9+/]{4,})+={0,2}")
+
+
+def readable(data):
+    """The text inside decoded bytes. Bytes that are text as a whole are returned whole; from
+    anything else (a certificate, a packed record) the runs of six or more printable characters:
+    a name inside binary data is still that name, and one bad byte must not hide it."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        runs = re.findall(r"[^\ufffd\x00-\x1f\x7f]{6,}", data.decode("utf-8", errors="replace"))
+        return "\n".join(runs)
 
 
 JSON_ESCAPE = re.compile(r"""\\["\\/bfnrt]|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}""")

@@ -24,6 +24,7 @@ SECRETS = [
     ("sk-key", "sk-" + "ant-" + "a1b2" * 8 + "\n"),
     ("jwt", f"Bearer {JWT}\n"),
     ("url-credentials", "DSN = 'postgres://app:hunter2hunter2@db.internal:5432/main'\n"),
+    ("url-credentials", "CACHE = 'redis://:hunter2hunter2@cache.internal:6379/0'\n"),
     ("assignment", 'db_password = "hunter2hunter2"\n'),
     ("assignment", "{\"apiKey\": \"0123456789abcdef\"}\n"),
     ("assignment", "client_secret: 'q9w8e7r6t5y4'\n"),

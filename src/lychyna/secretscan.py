@@ -64,7 +64,7 @@ RULES = [
     ("jwt", ("eyJ",), re.compile(
         r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), 0),
     ("url-credentials", ("://",), re.compile(
-        r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@'\"<>]+:([^\s/@'\"<>]+)@"), 1),
+        r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@'\"<>]*:([^\s/@'\"<>]+)@"), 1),
     # password = "literal", "api_key": 'literal', token: str = b"literal".
     # The keyword must end the identifier: token_type and password_prompt are not secrets.
     ("assignment", (), re.compile(

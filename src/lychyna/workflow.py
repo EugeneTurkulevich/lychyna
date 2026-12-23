@@ -1040,7 +1040,13 @@ def verify(mirror, vault_path, key=None):
     files, problems = {}, []
     root = Path(mirror).resolve()
     # Everything on disk, ignored files included: the agent can read those too.
-    for folder, dirs, names in os.walk(root):
+    def unreadable(error):
+        problems.append(f"{Path(error.filename).relative_to(root).as_posix()}: cannot be read, so it cannot be checked")
+
+    for folder, dirs, names in os.walk(root, onerror=unreadable):
+        # A link to a folder is not walked into, and what the agent reads through it would go unchecked.
+        problems += [f"{(Path(folder) / d).relative_to(root).as_posix()}: not a plain directory inside the mirror"
+                     for d in dirs if (Path(folder) / d).is_symlink()]
         dirs[:] = [d for d in dirs if d != ".git"]
         for name in names:
             path = (Path(folder) / name).relative_to(root).as_posix()
@@ -1259,6 +1265,14 @@ def import_changes(project, mirror, vault_path, accept=(), key=None):
     for path in final:
         if folded.setdefault(path.casefold(), path) != path and path in changes:
             problems.append(f"{book.mask(path)}: collides with another file, ignoring case")
+    # A new file where the project has a folder, or a folder where it has a file, would take
+    # the other out of the tree without a word: git keeps one of the two.
+    final = {p.casefold() for p in ({*base_files} - {*deleted}) | {*changes}}
+    folders = {p[:i] for p in final for i, c in enumerate(p) if c == "/"}
+    for path in changes:
+        folded = path.casefold()
+        if folded in folders or any(folded[:i] in final for i, c in enumerate(folded) if c == "/"):
+            problems.append(f"{book.mask(path)}: a file and a folder of the project would share this name")
     if problems:
         raise Stop(problems)
     if not changes and not deleted:
@@ -1274,6 +1288,11 @@ def import_changes(project, mirror, vault_path, accept=(), key=None):
             rows.append(f"{mode} {oid}\t{path}\0")
         git(project, "update-index", "-z", "--index-info", data="".join(rows).encode(), env=env)
         tree = git(project, "write-tree", env=env).decode().strip()
+        # Whatever the checks above missed: nothing leaves the tree that import did not mean to remove.
+        gone = [p for p in git(project, "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=D", "--name-only",
+                               base, tree).decode().split("\0") if p and p not in deleted]
+        if gone:
+            raise Stop(f"import would remove {len(gone)} files it was not asked to remove; nothing was created")
         commit = git(project, "commit-tree", tree, "-p", base, "-m",
                      "chore: import agent changes", env=env).decode().strip()
     branch = f"lychyna/import-{commit[:10]}"

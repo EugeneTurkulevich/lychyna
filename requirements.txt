@@ -1,0 +1,5 @@
+# Runtime: vault encryption (AES-256-GCM); everything else is the standard library.
+cryptography>=42.0
+
+# Tests
+pytest>=8.0

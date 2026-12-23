@@ -439,3 +439,35 @@ def test_a_megabyte_of_base64_on_one_line_or_wrapped_is_read_in_one_pass():
         started = time.monotonic()
         assert any(kind == "base64" for kind, _ in decoded_views(text))
         assert time.monotonic() - started < 20
+
+
+def wrapped(data, width=44):
+    text = base64.b64encode(data).decode()
+    return [text[i:i + width] for i in range(0, len(text), width)]
+
+
+SECRET_BLOCK = b"\x30\x82" + b"k" * 28 + b" acme corp" + b"\x01" * 20
+
+
+@pytest.mark.parametrize("lines", [
+    # A block that begins after an assignment and ends before a quote.
+    ['cert = "' + wrapped(SECRET_BLOCK)[0], *wrapped(SECRET_BLOCK)[1:-1], wrapped(SECRET_BLOCK)[-1] + '"'],
+    # Two padded blocks one after the other: the first must not shift the second.
+    [*wrapped(b"\x30\x82" + b"q" * 41), *wrapped(SECRET_BLOCK)],
+])
+def test_a_name_across_a_line_break_of_wrapped_base64_is_found(env, lines):
+    r, m, v = env
+    assert wrapped(b"\x30\x82" + b"q" * 41)[-1].endswith("=") and not any("acme" in line for line in lines)
+    (r / "odd.txt").write_text("\n".join(lines) + "\n")
+    commit(r)
+    with pytest.raises(Stop, match="odd.txt"):
+        export(r, m, v)
+
+
+def test_a_short_name_in_binary_data_is_found_in_every_file_not_only_the_first(env):
+    r, m, v = env
+    (r / "a_first.txt").write_text(base64.b64encode(b"just some harmless text here").decode() + "\n")
+    (r / "z_last.txt").write_text(base64.b64encode(b"\x30\x82\xff\x0c\x04acme\x0b").decode() + "\n")
+    commit(r)
+    with pytest.raises(Stop, match="z_last.txt"):
+        export(r, m, v)

@@ -48,20 +48,36 @@ def decoded_views(text, shortest=4):
             yield "hex", plain
 
 
-WRAPPED_LINE = re.compile(r"[ \t]*([A-Za-z0-9+/_-]{4,}={0,2})[ \t]*\r?")
+BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/_-"
 
 
 def wrapped_blocks(text):
-    """Base64 wrapped over lines, each block joined into one value. Read line by line: one pass."""
+    """Base64 wrapped over lines, each block joined into one value. Read line by line: one pass.
+
+    A block may begin at the end of a line (`cert = "MIIB...`) and end at the start of one
+    (`...QUJD"`); a line with padding ends its block. Pieces quoted one by one are not joined."""
     blocks, run = [], []
+
+    def flush():
+        nonlocal run
+        if len(run) > 1:
+            blocks.append("".join(run))
+        run = []
+
     for line in text.split("\n") + [""]:
-        m = WRAPPED_LINE.fullmatch(line) if len(line) < 400 else None
-        if m and (run or len(m.group(1)) >= 40):
-            run.append(m.group(1).rstrip("="))
-        else:
-            if len(run) > 1:
-                blocks.append("".join(run))
-            run = []
+        body = line.strip(" \t\r")
+        head = body[:len(body) - len(body.lstrip(BASE64_CHARS))]
+        rest = body[len(head):]
+        whole = rest in ("", "=", "==")
+        if run:
+            if len(head) >= 4:
+                run.append(head)
+                if whole and not rest:
+                    continue
+            flush()
+        tail = body[len(body.rstrip(BASE64_CHARS)):]
+        if len(tail) >= 40:
+            run = [tail]
     return blocks
 
 
@@ -217,8 +233,8 @@ def leaks(codebook, files, allow, shown=None):
                 for offset, word in other_script_hits(codebook, view, allow):
                     hits.append((f"{word.casefold()!r} (reads as a hidden name in another alphabet)", name,
                                  f"line {view.count(chr(10), 0, offset) + 1}" if kind == "text" else kind))
-            shortest = DECODED_LITERAL if kind in NOISY_VIEWS else 0
-            for offset, literal, token in codebook.literal_leaks(view, allow, shortest):
+            literal_min = DECODED_LITERAL if kind in NOISY_VIEWS else 0
+            for offset, literal, token in codebook.literal_leaks(view, allow, literal_min):
                 where = f"line {view.count(chr(10), 0, offset) + 1}" if kind == "text" else kind
                 hits.append((f"hidden value {literal!r}" + (f" in {token!r}" if token != literal else ""), name, where))
     lines = grouped(hits)

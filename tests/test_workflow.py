@@ -455,6 +455,10 @@ SECRET_BLOCK = b"\x30\x82" + b"k" * 28 + b" acme corp" + b"\x01" * 20
     # A rule of dashes right above the block is base64 by its letters, and not part of it.
     ["# " + "-" * 77, *wrapped(SECRET_BLOCK + b"\x01" * 40)],
     ["-" * 60, *wrapped(SECRET_BLOCK + b"\x01" * 40)],
+    # Foreign lines of any length above the block, and two rules of dashes.
+    ["x" * 41, "label", *wrapped(SECRET_BLOCK + b"\x01" * 40)],
+    ["# " + "y" * 43, *wrapped(SECRET_BLOCK + b"\x01" * 40)],
+    ["-" * 60, "-" * 60, *wrapped(SECRET_BLOCK + b"\x01" * 40)],
     # The last line is two characters and padding.
     wrapped(b"\x30\x82" + b"\x01" * 28 + b"acme"),
     # Two padded blocks one after the other: the first must not shift the second.

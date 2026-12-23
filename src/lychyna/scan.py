@@ -61,11 +61,11 @@ def wrapped_blocks(text):
     def flush():
         nonlocal run
         if len(run) > 1:
-            blocks.append("".join(run))
-        if len(run) > 2:
-            # The first piece may not belong to the block (a rule of dashes, the end of a
-            # comment): with it the rest decodes shifted, so the rest is also read alone.
-            blocks.append("".join(run[1:]))
+            # The first pieces may not belong to the block (the end of a comment, a label):
+            # with them the rest decodes shifted. Whatever their length, one of the four
+            # starting points reads the rest as it was written.
+            joined = "".join(run)
+            blocks.extend(joined[k:] for k in range(4))
         run = []
 
     for line in text.split("\n") + [""]:
@@ -81,7 +81,8 @@ def wrapped_blocks(text):
                     continue
             flush()
         tail = body[len(body.rstrip(BASE64_CHARS)):]
-        if len(tail) >= 40:
+        # A rule of dashes or underscores is base64 by its letters only.
+        if len(tail) >= 40 and tail.strip("-_"):
             run = [tail]
     return blocks
 

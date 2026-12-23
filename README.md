@@ -17,7 +17,7 @@ chosen modules are replaced by signature-only stand-ins. A cloud agent works in 
 Its changes come back into the real repository as a separate branch with the real names
 restored. Everything that knows the real names stays in a *vault* outside both folders.
 
-> **Status: prototype.** The full cycle works and is covered by 428 tests, but read
+> **Status: prototype.** The full cycle works and is covered by 431 tests, but read
 > [What this does not do](#what-this-does-not-do) before you point it at a private
 > project. Name replacement does not hide what the code is about, and the secret scanner
 > finds roughly half of real secrets. The last check before a mirror leaves your machine

@@ -12,8 +12,11 @@ DECODED_LITERAL = 6
 NOISY_VIEWS = ("base64", "hex")
 
 
-def decoded_views(text):
-    """Plain text plus cheaply decodable disguises of it."""
+def decoded_views(text, shortest=4):
+    """Plain text plus cheaply decodable disguises of it.
+
+    `shortest` is the length of the shortest hidden name: a run of readable characters inside
+    decoded binary data is kept from that length on."""
     yield "text", text
     folded = unicodedata.normalize("NFKC", text)
     if folded != text:
@@ -28,33 +31,51 @@ def decoded_views(text):
         yield "\\u-escaped", re.sub(
             r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
     # A block wrapped over lines (a certificate) is one value: a name may sit across the break.
-    wrapped = [re.sub(r"\s+", "", m.group()) for m in WRAPPED.finditer(text)]
-    for token in [m.group() for m in re.finditer(r"[A-Za-z0-9+/_-]{8,}={0,2}", text)] + wrapped:
+    for token in [m.group() for m in re.finditer(r"[A-Za-z0-9+/_-]{8,}={0,2}", text)] + wrapped_blocks(text):
         raw = token.rstrip("=").replace("-", "+").replace("_", "/")
+        # One character over a multiple of four cannot be decoded; the rest of the block still can.
+        raw = raw[:-1] if len(raw) % 4 == 1 else raw
         try:
             data = base64.b64decode(raw + "=" * (-len(raw) % 4))
         except binascii.Error:
             continue
-        plain = readable(data)
+        plain = readable(data, shortest)
         if plain:
             yield "base64", plain
     for m in re.finditer(r"(?:[0-9a-fA-F]{2}){4,}", text):
-        plain = readable(bytes.fromhex(m.group()))
+        plain = readable(bytes.fromhex(m.group()), shortest)
         if plain:
             yield "hex", plain
 
 
-WRAPPED = re.compile(r"[A-Za-z0-9+/]{40,}(?:\r?\n[ \t]*[A-Za-z0-9+/]{4,})+={0,2}")
+WRAPPED_LINE = re.compile(r"[ \t]*([A-Za-z0-9+/_-]{4,}={0,2})[ \t]*\r?")
 
 
-def readable(data):
+def wrapped_blocks(text):
+    """Base64 wrapped over lines, each block joined into one value. Read line by line: one pass."""
+    blocks, run = [], []
+    for line in text.split("\n") + [""]:
+        m = WRAPPED_LINE.fullmatch(line) if len(line) < 400 else None
+        if m and (run or len(m.group(1)) >= 40):
+            run.append(m.group(1).rstrip("="))
+        else:
+            if len(run) > 1:
+                blocks.append("".join(run))
+            run = []
+    return blocks
+
+
+def readable(data, shortest=4):
     """The text inside decoded bytes. Bytes that are text as a whole are returned whole; from
-    anything else (a certificate, a packed record) the runs of six or more printable characters:
-    a name inside binary data is still that name, and one bad byte must not hide it."""
+    anything else (a certificate, a packed record) the runs of printable characters as long as
+    the shortest hidden name, and never shorter than four: a name inside binary data is still
+    that name, and one bad byte must not hide it. A name of three letters or fewer is not
+    looked for there: in random bytes it turns up by chance."""
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        runs = re.findall(r"[^\ufffd\x00-\x1f\x7f]{6,}", data.decode("utf-8", errors="replace"))
+        runs = re.findall(r"[^\ufffd\x00-\x1f\x7f]{%d,}" % max(4, min(shortest, 6)),
+                          data.decode("utf-8", errors="replace"))
         return "\n".join(runs)
 
 
@@ -166,16 +187,17 @@ def leaks(codebook, files, allow, shown=None):
     """
     allow = {a.casefold() for a in allow}
     hits = []
+    shortest = min((len("".join(e.words)) for e in codebook.entities), default=4)
     for path, text in files.items():
         name = (shown or {}).get(path, path)
-        for _, view in decoded_views(path):
+        for _, view in decoded_views(path, shortest):
             for _, word in codebook.real_hits(view, allow, strict=True):
                 hits.append((repr(word.casefold()), name, "path"))
             for _, word in other_script_hits(codebook, view, allow):
                 hits.append((f"{word.casefold()!r} (reads as a hidden name in another alphabet)", name, "path"))
             for _, literal, token in codebook.literal_leaks(view, allow):
                 hits.append((f"hidden value {literal!r}" + (f" in {token!r}" if token != literal else ""), name, "path"))
-        for kind, view in decoded_views(text):
+        for kind, view in decoded_views(text, shortest):
             # A view of the whole text (normalised, unescaped) still holds its prose; a fragment
             # decoded from base64 or hex is no sentence, and there the word is the name.
             for offset, word in codebook.real_hits(view, allow, strict=kind in NOISY_VIEWS):

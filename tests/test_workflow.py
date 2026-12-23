@@ -145,6 +145,9 @@ def test_conflicting_edits_become_a_git_conflict(env):
     "BLUEriver", "blue/river", "blue  river", "monarch", "aCmE", "%61cme",
     "\\u0061cme", base64.b64encode(b"host=acme;").decode(), b"xx acme".hex(),
     # Inside bytes that are not text as a whole, and in a block wrapped over lines.
+    base64.b64encode(b"\x30\x82\xff\x0c\x04acme1\x0b").decode(), (b"\xff\x0c\x04acme\x0b\xff").hex(),
+    # A wrapped block one character too long for base64 is still read up to that character.
+    "\n".join((lambda s: [s[:44], s[44:] + "A"])(base64.b64encode(b"\x30\x82" + b"k" * 28 + b" acme corp" + b"\x01" * 20).decode())),
     base64.b64encode(b"\xff\xfe\x00host=acme;\xff\x01").decode(), (b"\xff\xfe issued to acme \xff").hex(),
     "\n".join((lambda s: [s[:44], s[44:]])(base64.b64encode(b"\x30\x82" + b"k" * 28 + b" acme corp" + b"\x01" * 20).decode())),
 ])
@@ -426,3 +429,13 @@ def test_import_refuses_a_file_where_the_project_has_a_folder_and_the_reverse(en
     with pytest.raises(Stop, match="a file and a folder of the project would share this name"):
         import_changes(r, m, v)
     assert "import" not in sh(r, "git", "branch", "--list", "*import*").stdout
+
+
+def test_a_megabyte_of_base64_on_one_line_or_wrapped_is_read_in_one_pass():
+    import time
+    from lychyna.scan import decoded_views
+    line = "QUJD" * 300_000
+    for text in (line, "\n".join(line[i:i + 64] for i in range(0, len(line), 64)), (line[:63] + "\n") * 20_000):
+        started = time.monotonic()
+        assert any(kind == "base64" for kind, _ in decoded_views(text))
+        assert time.monotonic() - started < 20

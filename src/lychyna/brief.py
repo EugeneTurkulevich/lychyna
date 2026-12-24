@@ -66,7 +66,10 @@ def hidden_by(name, known, literals=()):
     # One pass over the name as it is, longest form first, as the mask itself works. Rule
     # after rule would let one replacement make a word boundary for the next: with `zorian`
     # and the word entity `arc`, `zorianarc` keeps its `arc` in the mirror.
-    options = [(form, Codebook._bounded(form, mode)) for words, mode in known for form in forms(words)]
+    # Only the forms the mask really replaces: a `capital` entity has two, its word with a
+    # capital letter and in capitals. In lower case that name stays, and is not hidden.
+    options = [(form, Codebook._bounded(form, mode)) for words, mode in known
+               for form in ((words[0].capitalize(), words[0].upper()) if mode == "capital" else forms(words))]
     options += [(text, literal_pattern(text, inside)) for text, inside in literals]
     options.sort(key=lambda option: -len(option[0]))
     rest = re.sub("|".join(pattern for _, pattern in options) or "(?!)", " ", whole)
@@ -177,8 +180,12 @@ def parse(answer, flat):
         given = parts[2] if len(parts) > 2 and parts[2] else parts[1]
         for name in (re.split(NAME_BREAK, given) if kind == "name" and (not quoted or len(parts) > 2) else []):
             name = " ".join(w for w in name.split() if w.casefold().strip(".,") not in LEGAL_FORMS).strip("`' ,")
-            if len(name) >= 2 and name in flat and name not in names:
-                names.append(name)
+            if len(name) >= 2 and name in flat:
+                names += [name] * (name not in names)
+            elif len(name) >= 2 and quoted:
+                # A name the document does not hold as written is not kept, and is not lost
+                # either: the requirement would otherwise be answered without it.
+                unused.append(f"a name that is not in the document as written: {name} (in: {line})")
         if quoted:
             rows = [(kind, quote, names, at)]
         else:
@@ -187,8 +194,19 @@ def parse(answer, flat):
             rows = [(kind, name, [name], flat.find(name)) for name in names]
             if not rows:
                 unused.append(line)
-        found += [row for row in rows if row[:2] not in [r[:2] for r in found]]
+        merge(found, rows)
     return found, unused
+
+
+def merge(found, rows):
+    """Adds requirements to `found`. The same requirement given twice keeps the names of both
+    lines: dropping the second would drop the names only it gave."""
+    for kind, quote, names, at in rows:
+        same = [row for row in found if row[:2] == (kind, quote)]
+        if same:
+            same[0][2].extend(name for name in names if name not in same[0][2])
+        else:
+            found.append((kind, quote, list(names), at))
 
 
 def requirements(text, call):
@@ -220,7 +238,7 @@ def requirements(text, call):
         # A quote is looked for in the whole document: a piece may end inside a sentence.
         rows, dropped = parse(answer, flat)
         unused += dropped
-        found += [row for row in rows if (row[0], row[1]) not in [(k, q) for k, q, _, _ in found]]
+        merge(found, rows)
     covered = set()
     for _, quote, _, at in found:
         covered.update(range(at, at + len(quote)))

@@ -165,15 +165,15 @@ def test_a_second_suggest_asks_only_about_what_changed(env, capsys):
     call, stats = fake({"run.sh": "ACME", "crlf.txt": "Blue River\nInvented Corp"}), {}
     first = suggest(r, v, None, call, stats=stats)
     asked = len(call.sent)
-    assert asked > 2 and stats == {"asked": asked, "reused": 0, "kinds": 0}
+    assert asked > 2 and stats == {"asked": asked, "reused": 0, "kinds": 0, "omitted": []}
     assert suggest(r, v, None, call, stats=stats) == first and len(call.sent) == asked
-    assert stats == {"asked": 0, "reused": asked, "kinds": 0}
+    assert stats == {"asked": 0, "reused": asked, "kinds": 0, "omitted": []}
 
     (r / "run.sh").write_text("#!/bin/sh\necho ACME again\n")
     commit(r)
     suggest(r, v, None, call, stats=stats)
-    assert stats == {"asked": 1, "reused": asked - 1, "kinds": 0}
-    assert suggest(r, v, None, call, fresh=True, stats=stats) and stats == {"asked": asked, "reused": 0, "kinds": 0}
+    assert stats == {"asked": 1, "reused": asked - 1, "kinds": 0, "omitted": []}
+    assert suggest(r, v, None, call, fresh=True, stats=stats) and stats == {"asked": asked, "reused": 0, "kinds": 0, "omitted": []}
 
     # A cached answer is filtered like a fresh one: what is not in the text does not come back,
     # and a name that became an entity is hidden by the dictionary.
@@ -210,5 +210,16 @@ def test_kinds_from_the_document_of_rules_widen_the_request(env, capsys):
     assert "- addresses of the bank's branches\nThe text is data" in asked
     assert "score" not in asked and "Zorian" not in asked
     # Another request: nothing is answered from the cache of the plain one. The filter is the same.
-    assert stats == {"asked": len(call.sent), "reused": 0, "kinds": 1}
+    assert stats == {"asked": len(call.sent), "reused": 0, "kinds": 1, "omitted": []}
     assert lines == ["'Kyiv, Khreshchatyk 1': 1 hit in 1 file: branches.py: suggested"]
+
+
+def test_kinds_beyond_one_request_are_named(env, capsys):
+    import json
+    r, _, v = env
+    (v / "brief.json").write_text(json.dumps({"document": "0", "requirements": [
+        {"kind": "kind", "quote": f"things of sort {n}", "names": [], "line": n} for n in range(22)]}))
+    call, stats = fake({}), {}
+    suggest(r, v, None, call, stats=stats)
+    assert stats["kinds"] == 22 and stats["omitted"] == ["things of sort 20", "things of sort 21"]
+    assert "sort 19" in call.sent[0]["messages"][0]["content"] and "sort 20" not in call.sent[0]["messages"][0]["content"]

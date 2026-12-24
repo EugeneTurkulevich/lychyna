@@ -247,9 +247,12 @@ def main(argv=None):
                 print(f"{hidden} candidates already reviewed are hidden; --all shows them")
             print(f"the model was asked about {stats['asked']} pieces; {stats['reused']} unchanged ones "
                   f"were answered from the cache (--fresh asks again)")
-            if stats["kinds"]:
-                print(f"the model was also asked for {stats['kinds']} kind{'s' * (stats['kinds'] != 1)} of "
+            sent = stats["kinds"] - len(stats["omitted"])
+            if sent:
+                print(f"the model was also asked for {sent} kind{'s' * (sent != 1)} of "
                       f"things from the document of rules (`brief`)")
+            for kind in stats["omitted"]:
+                print(f"warning: not asked for, one request holds no more kinds: {kind[:200]}")
             print("candidates only: add real names to [[entity]] yourself; the model misses names too")
             print("when you have judged this list, run `reviewed` to hide it next time")
         elif a.command == "brief":
@@ -262,6 +265,10 @@ def main(argv=None):
                 print("no open requirement describes a part of the system: nothing to look for")
             for rid, row, paths in rows:
                 print(f"{rid} {row['kind']}, line {row['line']}: {row['quote']}")
+                if paths is None:
+                    print("  warning: not asked about, one request holds no more requirements; answer some "
+                          "of the others and run again")
+                    continue
                 for path, note, held, pieces in paths:
                     share = "the whole file" if held == pieces else f"{held} of its {pieces} pieces"
                     print(f"  {path}: {share}{f' ({note})' if note else ''}")

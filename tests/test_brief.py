@@ -55,7 +55,7 @@ def test_only_known_kinds_with_a_quote_from_the_document_survive():
         ("name", ["Zorian Bank", "Blue River"]),  # Acme Corp is not in the document
         ("kind", []), ("logic", []), ("secret", []), ("whole", [])]
     # An invented requirement, an unknown kind and a line of chatter.
-    assert len(unused) == 3 and unused[-1] == "Here are the requirements."
+    assert len(unused) == 4 and "written: Acme (in:" in unused[0] and unused[-1] == "Here are the requirements."
     # A quote in quotation marks is still found; names are taken for the kind `name` only.
     assert found[1][1] == "Names of the customer's employees stay inside."
 
@@ -68,7 +68,7 @@ def test_requirements_carry_their_line_and_the_rest_of_the_document_is_shown():
     # The quote of the first requirement runs over two lines: both are covered.
     assert uncovered == [(1, "# Rules"), (10, "Everything else may be shown to contractors."),
                          (11, "Questions: Olena Havrylenko.")]
-    assert len(unused) == 3 and len(call.sent) == 1
+    assert len(unused) == 4 and len(call.sent) == 1
     assert set(call.sent[0]) == {"model", "temperature", "seed", "max_completion_tokens", "messages"}
     assert call.sent[0]["messages"][1]["content"] == DOCUMENT
 
@@ -126,7 +126,7 @@ def test_brief_writes_requirements_and_leaves_the_policy_alone(env, tmp_path):
     assert result["names"] == {
         "Zorian Bank": {"words": ["zorian", "bank"], "hits": 2, "files": 1, "hidden": None},
         "Blue River": {"words": ["blue", "river"], "hits": 11, "files": 7, "hidden": "all"}}
-    assert result["exported"] is None and len(result["unused"]) == 3
+    assert result["exported"] is None and len(result["unused"]) == 4
     assert (v / "policy.toml").read_text() == POLICY and not m.exists()
     assert sorted(p.name for p in v.iterdir()) == sorted([*before, "brief.json", "audit.jsonl"])
     saved = json.loads((v / "brief.json").read_text())
@@ -136,7 +136,7 @@ def test_brief_writes_requirements_and_leaves_the_policy_alone(env, tmp_path):
     assert 'words = ["zorian", "bank"]    # Zorian Bank: 2 hits in 1 file' in report
     assert "'Blue River': already hidden by the policy" in report
     assert "line 11: Questions: Olena Havrylenko." in report
-    assert "lines of the model's answer that were thrown away (3)" in report
+    assert "lines of the model's answer that were thrown away (4)" in report
     assert "  whole | Source code must be destroyed after use." in report
     # What a mirror cannot do comes first: it decides whether to export at all.
     assert report.index("beyond what a masked copy can do") < report.index("names the document gives")
@@ -329,3 +329,17 @@ def test_a_quote_in_another_word_form_is_tied_to_the_words_of_the_document():
     assert same_word("Rules", "rule,") and same_word("і", "і") and not same_word("і", "й")
     assert not same_word("закон", "законодавство") and not same_word("дат", "дані")
     assert anchor("кодексів", flat) is None  # one word in another form may be any word
+
+
+def test_a_capital_entity_hides_a_name_only_where_the_mask_replaces_it():
+    known = [(("sadyba",), "capital")]
+    assert hidden_by("Sadyba", known) == "all" and hidden_by("SADYBA", known) == "all"
+    assert hidden_by("sadyba", known) is None
+
+
+def test_names_of_a_repeated_requirement_are_merged_and_a_rejected_name_is_said():
+    flat = flatten("The customer, Zorian Bank, and the project Heron must not appear.")[0]
+    quote = "The customer, Zorian Bank, and the project Heron must not appear."
+    found, unused = parse(f"name | {quote} | Zorian Bank; Kestrel Pay\nname | {quote} | Heron; Zorian Bank", flat)
+    assert [(q, names) for _, q, names, _ in found] == [(quote, ["Zorian Bank", "Heron"])]
+    assert len(unused) == 1 and "not in the document as written: Kestrel Pay" in unused[0]

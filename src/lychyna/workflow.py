@@ -20,7 +20,7 @@ from .codebook import LETTER, SHORT, WORD, Codebook, Entity, Literal, Stop, assi
 from . import locate as locating
 from .scan import grouped, identifiers, leaks
 from .secretscan import secret_problems, fingerprint
-from .suggest import http_transport, propose, request_id, system_prompt
+from .suggest import MAX_KINDS, http_transport, propose, request_id, system_prompt
 from .shift import (DECIMAL, ambiguous, guessable, keyed_whole, lookalikes, moved_spans, moved_values, new_offset, numbers, shift_text,
                     short_numbers, stuck, twin_count, under_keys, unmoved, whole_numbers, whole_tokens)
 from .stubgen import make_cjs_stub, make_py_stub, make_sample, make_stub
@@ -931,14 +931,18 @@ def locate(project, vault_path, url, call=None, progress=None, key=None, fresh=F
     export would read; a file behind a stub is read as it really is. Never touches the
     policy: it returns, per requirement, (id, requirement, [(path, what the policy already
     does with it, pieces of the file that hold it, pieces of the file)]), the files most
-    of which hold the requirement first.
+    of which hold the requirement first; the list is None for a requirement that was not
+    asked about because one request holds no more.
     Answers are cached per piece, as for `suspect`; `fresh` ignores the cache.
     """
     vault = Vault(vault_path, need_entities=False, key=key)
     if vault._load("brief.json") is None:
         raise Stop("no requirements: run brief on the document of rules first")
-    rows = [(rid, row) for rid, row, state, _ in requirement_state(vault)[0]
-            if state == "open" and row["kind"] in locating.KINDS][:locating.MAX_RULES]
+    waiting = [(rid, row) for rid, row, state, _ in requirement_state(vault)[0]
+               if state == "open" and row["kind"] in locating.KINDS]
+    # One request holds so many rules. The rest are returned as not asked, with None for
+    # their files: answered requirements leave the list, and the next run reaches them.
+    rows, later = waiting[:locating.MAX_RULES], waiting[locating.MAX_RULES:]
     if not rows:
         return []
     files = {}
@@ -959,7 +963,7 @@ def locate(project, vault_path, url, call=None, progress=None, key=None, fresh=F
     return [(rid, row, [(path, "already behind a stub" if path in vault.stubs else "", held, pieces[path])
                         for path, held in sorted(found.get(i, {}).items(),
                                                  key=lambda item: (-item[1] / pieces[item[0]], -item[1], item[0]))])
-            for i, (rid, row) in enumerate(rows)]
+            for i, (rid, row) in enumerate(rows)] + [(rid, row, None) for rid, row in later]
 
 
 def list_requirements(vault_path, key=None):
@@ -1036,6 +1040,8 @@ def suggest(project, vault_path, url, call=None, progress=None, show_all=False, 
         for row in (vault._load("brief.json") or {}).get("requirements", [])
         if row.get("kind") == "kind" and isinstance(row.get("quote"), str)))
     system = system_prompt(kinds)
+    if stats is not None:
+        stats["omitted"] = kinds[MAX_KINDS:]
     memo = AnswerCache(vault, "suggest-cache.json", request_id(system), str, fresh)
     found = propose(files, call or http_transport(url), [(e.words, e.mode) for e in vault.entities], progress,
                     memo=memo, system=system)

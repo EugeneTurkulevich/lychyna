@@ -124,3 +124,12 @@ def test_the_model_is_asked_with_the_sentence_and_once_per_sentence(env):
     system = call.sent[0]["messages"][0]["content"]
     assert f"Rules:\n1. {sentence}\nThe file" in system
     assert [paths for _, _, paths in rows] == [[("run.sh", "", 1, 1)]] * 2
+
+
+def test_requirements_beyond_one_request_are_named_as_not_asked(env, capsys):
+    r, _, v = env
+    requirements(v, *[("logic", f"part number {n}") for n in range(22)])
+    call = fake({"run.sh": "20\n21"})
+    rows = locate(r, v, None, call)
+    assert "20. part number 19\nThe file" in call.sent[0]["messages"][0]["content"]
+    assert rows[19][2] == [("run.sh", "", 1, 1)] and [paths for _, _, paths in rows[20:]] == [None, None]

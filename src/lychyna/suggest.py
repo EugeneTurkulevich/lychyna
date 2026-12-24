@@ -39,6 +39,7 @@ def system_prompt(kinds=()):
     A kind is a quote from that document, as `brief` kept it: words of the person who wrote
     the rules, in their language. It only adds to what is listed; the answer is filtered
     as before, so it cannot make anything but a fragment of the file come back.
+    At most MAX_KINDS are sent; the caller says which were left out.
     """
     extra = ""
     if kinds:

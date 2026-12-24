@@ -197,3 +197,23 @@ def test_mentions_says_where_a_stubbed_module_is_named_and_what_is_taken(env, ca
     assert "  its own test: tests/acme_client.test.ts: lines 4, 5; takes search, total, all.* and uses them 5 times" in out
     assert out.index("its own test") < out.index("tests/test_client.py") and "other/use.ts" not in out
     assert "list such files under `with`" in out and sorted(p.name for p in v.iterdir()) == before
+
+
+def test_mentions_follows_the_address_a_stubbed_page_is_mounted_at(env, capsys):
+    from lychyna.workflow import stub_mentions
+    r, _, v = env
+    (r / "app.tsx").write_text("import { total } from './blue_river/acme_client';\n"
+                               "const a = <Route path=\"reports/basis\" element={total} />;\n"
+                               "const b = <Route path=\"reports/other\" element={other} />;\n"
+                               "check(total, 'blue_river/legacy.py');\n")
+    (r / "menu.tsx").write_text("<Link to=\"/reports/basis\">open</Link>\n<Link to=\"/reports/basis/more\">x</Link>\n"
+                                "<Link to=\"/reports/other\">y</Link>\n")
+    (r / "notes.txt").write_text("see reports/basis.\nand old-reports/basis\nand blue_river/legacy.py\n")
+    commit(r)
+    with_stub(v)
+    addresses = stub_mentions(r, v)[REAL][2]
+    # The route of another page, a longer route, a longer word and a file of the project are not this address.
+    assert addresses == [("reports/basis", [("menu.tsx", [1]), ("notes.txt", [1])])]
+    assert main(["mentions", "--project", str(r), "--vault", str(v)]) == 0
+    out = capsys.readouterr().out
+    assert "reached by its address 'reports/basis' in 2 more files: menu.tsx line 1; notes.txt line 1" in out

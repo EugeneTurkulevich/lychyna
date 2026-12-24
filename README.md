@@ -37,6 +37,7 @@ restored. Everything that knows the real names stays in a *vault* outside both f
 - [Data instead of code](#data-instead-of-code)
 - [Names that are also ordinary words, and other alphabets](#names-that-are-also-ordinary-words-and-other-alphabets)
 - [Encrypting the vault](#encrypting-the-vault)
+- [A document of rules](#a-document-of-rules)
 - [Hints from a local model](#hints-from-a-local-model)
 - [What was measured](#what-was-measured)
 - [What this does not do](#what-this-does-not-do)
@@ -151,6 +152,7 @@ another; the commands check this.
 `<vault>/policy.toml`, written by hand. Unknown keys are refused.
 
 ```toml
+document_read = "2a6a05b0"        # only with a document of rules: its reading is confirmed
 allow = ["search", "archive"]     # words where a match is a coincidence
 withhold = ["contracts/*"]        # never exported
 allow_secret = ["3a65d47a4ea2"]   # a fingerprint from the report: this is not a secret
@@ -179,6 +181,10 @@ with = ["tests/test_pricing*.py"] # files that stay home together with it
 [[shift]]
 files = ["trips/*.json"]          # coordinates in these files move by a secret offset
 keys = ["lat", "lon"]             # optional: numbers under these JSON keys move at any precision
+
+[[settled]]
+id = "3fa91c"                     # a requirement of the document of rules, by the id `brief` prints
+how = "pricing.py is behind a stub, its tests stay home"
 ```
 
 | Key | Meaning |
@@ -190,6 +196,8 @@ keys = ["lat", "lon"]             # optional: numbers under these JSON keys move
 | `[[literal]]` | An exact string to hide. It is replaced by a string of the same shape (digit for digit, letter for letter) so that format checks in the code keep working. Each spelling is listed separately. |
 | `[[stub]]` | A file whose content stays home. The mirror gets the stand-in you put in `<vault>/stubs/<same path>`. `with` lists files that stay home with it. |
 | `[[shift]]` | Data files whose coordinates move by one secret offset kept in the vault. |
+| `document_read` | Your confirmation that the requirements `brief` took from a document of rules were compared with the document. See [A document of rules](#a-document-of-rules). |
+| `[[settled]]` | Your answer to a requirement of that document which no rule can show to be met: `id` names it, `how` says what was done. |
 
 ## Commands
 
@@ -208,7 +216,10 @@ file of an encrypted vault.
 | `identifiers` | Lists coordinates, phone numbers, e-mails, IP addresses, cloud project ids, internal host names, private registries, repository dependencies and package scopes that the rules leave visible. A report only; it also fires on harmless numbers. | nothing |
 | `fields --keys label` | Prints the values under a JSON key as ready `[[literal]]` rules. | nothing |
 | `stub --path <file>` | Writes the stand-in of a module or a sample of a JSON file into the vault. `--keep <name>` keeps a function whole. | vault |
-| `mentions` | For each stubbed module, the exported files that name it, what they take from it, and the files that name those. | nothing |
+| `mentions` | For each stubbed module, the exported files that name it, what they take from it, and the files that name those; for a page mounted at an address, the links and buttons that lead to it. | nothing |
+| `brief --document <file>` | Asks a local model to split a plain-word document of rules into requirements. | vault |
+| `requirements` | Lists the saved requirements and whether each is answered. Exit code 1 while any is open or the reading is not confirmed. | nothing |
+| `locate` | Asks a local model which files hold what an open requirement describes. | vault (cache) |
 | `suggest` | Asks a local model for names missing from the policy. | vault (cache) |
 | `suspect` | Asks a local model for lines that look like a hard-coded secret. | vault (cache) |
 | `reviewed` | Remembers the last `suggest` / `suspect` lists as judged (`--names`, `--lines`, `--both`). | vault |
@@ -375,12 +386,77 @@ an encrypted vault does not open; a damaged or swapped file stops the command.
 **A lost key cannot be recovered:** work from the active mirror can then not be imported,
 and the next export gets new stand-ins.
 
+## A document of rules
+
+A project often comes with a document that says, in plain words, what must not be shown
+to outsiders. It is derived from the agreement with the customer and written by someone
+who knows the agreement and not the code. Such a document is prose, so only a model can
+read it; here it is a model running on the same machine, as in
+[Hints from a local model](#hints-from-a-local-model). Legal analysis of the agreement
+itself is not what this does.
+
+```sh
+docker run --rm -v "$PROJECT:/r:ro" -v "$VAULT:/v" -v "$RULES_DIR:/d:ro" lychyna \
+  brief --project /r --vault /v --document /d/rules.md --model-url http://host.docker.internal:8080
+```
+
+`brief` prints the document split into requirements. The model never writes a rule: a
+requirement is kept only if its quote stands in the document (white space and word
+endings aside), so each one points at the sentence that states it. The kind of a
+requirement says what the tool can do about it:
+
+| Kind | Example | What happens next |
+|---|---|---|
+| `whole` | "records of real customers never leave the premises" | no rule satisfies it: settle it with the author of the document before any export |
+| `name` | "the customer's name, Zorian Bank" | a ready `[[entity]]` or `[[literal]]` rule, with the number of matches in the project |
+| `kind` | "addresses of the bank's branches" | `suggest` then also looks for such things; `locate` names files that are about them |
+| `logic` | "the way a loan application is scored" | `locate` names the files; they get `[[stub]]` or `withhold` |
+| `secret` | "passwords and access keys" | the secret scanner, `scan`, `suspect` |
+| `other` | anything else | read it |
+
+At the end `brief` prints the sentences of the document that gave no requirement, and
+the lines of the model's answer it threw away. Read both: the model misses requirements
+as it misses names. The document is taken as text or Markdown. If it is a file of the
+project itself, the command reminds you to withhold it: in the mirror it would tell the
+agent what is hidden.
+
+**Once a document has been read, export refuses until it is answered.**
+
+- **You confirm the reading.** Compare the list with the document and write
+  `document_read = "<id>"` at the top of the policy, with the id `brief` prints. The id
+  depends on the text of the document and on the list of requirements: a change in
+  either needs a new confirmation.
+- **Every requirement needs an answer.** One that gives names is answered by rules, as
+  soon as the policy leaves nothing of any of the names. The rest cannot be checked by a
+  program and are answered by you with `[[settled]]`, when you have done what the
+  requirement asks. `requirements` shows the state of each without the model.
+
+A vault in which `brief` was never run behaves as before.
+
+`locate` helps with requirements that describe a part of the system in words. The model
+reads every exported file piece by piece and says which of the open requirements the
+piece holds; the report lists files under each requirement with the share of the file
+that holds it, whole files first. A file that is about what the requirement names stays
+home; a file with one piece in ten more likely mentions it. The model names no file
+itself: an answer is only the number of a requirement, and the file is the one that was
+read.
+
+```sh
+docker run --rm -v "$PROJECT:/r:ro" -v "$VAULT:/v" lychyna \
+  locate --project /r --vault /v --model-url http://host.docker.internal:8080
+```
+
+When such a file is a page, give it a `[[stub]]` rule and run `mentions`: it also lists
+the lines that hold the address the page is mounted at, which is where the buttons and
+links to it are.
+
 ## Hints from a local model
 
-Two optional commands show committed files to a model running **on the same machine**.
+Optional commands show committed files to a model running **on the same machine**.
 The model address is accepted only for `127.0.0.1`, `localhost` and
 `host.docker.internal`; the server must offer an OpenAI-compatible
-`/v1/chat/completions`. These are the only commands that need network access.
+`/v1/chat/completions`. These, `brief` and `locate` are the only commands that need
+network access.
 
 ```sh
 docker run --rm -v "$PROJECT:/r:ro" -v "$VAULT:/v" lychyna \
@@ -441,6 +517,22 @@ secrets; rules tuned on two thirds, one third held out):
 A local model as a second pass found 29 % of the secrets the rules had missed in a sample
 of 150 files, and flagged 4 lines in 150 clean files (the rules flagged 40).
 
+**A document of rules.** No document written by a customer's side was available; the
+figures come from documents written for the trials, so they say that the mechanism works
+and nothing about recall on a real one.
+
+- Two invented one-page documents (Ukrainian and English): every point became a
+  requirement of the right kind, about 9 seconds per document.
+- A requirement about a subject ("nothing that mentions a given topic") on a private project of
+  1,513 exported files, 95 minutes per pass. `suggest` found the concrete references in
+  75 of the 94 lines that hold one; the word itself, in 244 lines, is a subject and not a
+  name, and no candidate covers it. `locate` named 25 files: the 6 with most of their
+  pieces about the subject were all right; of the other 19, with one piece each, 15 had
+  no such line.
+- Asked with the bare quote of a requirement instead of its sentence, `locate` named 47
+  files, 38 of them without any such line: a quote cut out of its sentence loses what it
+  speaks of.
+
 **Data.** A coordinate shift was undone by the agent at once from the label of one city.
 Hiding place names as literals in data with prose failed on inflected forms (649 literals,
 910 remaining matches).
@@ -462,6 +554,10 @@ Hiding place names as literals in data with prose failed on inflected forms (649
 - **A coordinate shift does not hide the shape of a route**, numbers in exponent notation
   are not shifted, and one known point reveals the offset.
 - **Other-alphabet detection** covers Latin and Cyrillic (Ukrainian) only.
+- **A document of rules is read by a model, and the model misses things.** That is why
+  the reading has to be confirmed by a person. `[[settled]]` is your word: whether a
+  stand-in really hides what a requirement describes is not checked. Word and PDF files
+  are not read.
 
 ## Development
 

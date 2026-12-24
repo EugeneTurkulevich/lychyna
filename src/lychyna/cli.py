@@ -4,9 +4,10 @@ import os
 import sys
 
 from . import __version__
-from .codebook import Stop
+from .codebook import WIDE_LITERAL, Stop
 from .vaultcrypt import new_key_file
-from .workflow import (encrypt_vault, export, import_changes, mark_reviewed, status, suggest, suspect, verify,
+from .brief import requirement_id
+from .workflow import (brief, encrypt_vault, list_requirements, locate, export, import_changes, mark_reviewed, status, suggest, suspect, verify,
                        field_values, preflight, scan_secrets, stub_mentions, visible_identifiers, write_stub)
 
 
@@ -73,6 +74,111 @@ def export_report(r, encrypted):
     return out
 
 
+# What the tool can do about each kind of requirement, in the order a person should read them.
+BRIEF_KINDS = (
+    ("whole", "beyond what a masked copy can do",
+     "no rule satisfies these: a mirror renames and leaves parts out, the rest of the code is still shown. "
+     "Settle each with whoever wrote the document before anything is exported"),
+    ("name", "names the document gives", None),
+    ("kind", "kinds of things to find in the project",
+     "the document does not list them, so each has to be found: `suggest` proposes names, `identifiers` "
+     "lists values by shape, `fields` lists the values of a JSON key"),
+    ("logic", "workings to keep at home",
+     "find the files that hold each and give them a [[stub]] rule, or withhold them; then `mentions` "
+     "shows what else describes them"),
+    ("secret", "secrets",
+     "export stops on the formats the scanner knows; `scan` and `suspect` look further. A secret does not "
+     "belong in the repository at all"),
+    ("other", "requirements of no known kind", "read each and decide by hand"),
+)
+
+
+def brief_report(r):
+    """What `brief` tells the person: every requirement with its place in the document."""
+    out = [f"{len(r['requirements'])} requirements in {r['lines']} lines of the document"]
+    for kind, title, advice in BRIEF_KINDS:
+        rows = [row for row in r["requirements"] if row["kind"] == kind]
+        if not rows:
+            continue
+        out.append(f"{title} ({len(rows)}):")
+        for row in rows:
+            rid = requirement_id(row["kind"], row["quote"])
+            state, note = r["state"][rid]
+            mark = {"open": "", "rules": " (answered by rules)", "settled": f" (settled: {note})"}[state]
+            out.append(f"  {rid} line {row['line']}: {row['quote']}{mark}")
+            if kind == "name" and not row["names"]:
+                out.append("    the model named nothing from this line: read it and write the rule by hand")
+            for name in row["names"]:
+                g = r["names"][name]
+                words, hits, files = g["words"], g["hits"], g["files"]
+                where = f"{hits} hit{'s' * (hits != 1)} in {files} file{'s' * (files != 1)}" if hits \
+                    else "not found in the project"
+                if g["hidden"] == "all":
+                    out.append(f"    {name!r}: already hidden by the policy; {where}")
+                    if words:
+                        continue
+                    # A literal hides one spelling: what else is in the project is said all the same.
+                else:
+                    if g["hidden"]:
+                        out.append(f"    {name!r}: the policy hides only a part of it; the rest stays readable")
+                    if words:
+                        out.append(f"    [[entity]]\n    words = {json.dumps(words, ensure_ascii=False)}    # {name}: {where}")
+                        continue
+                    out.append(f"    [[literal]]\n    text = {json.dumps(name, ensure_ascii=False)}    # {where}")
+                if g["exact"] < hits:
+                    out.append(f"    this literal would replace {g['exact']} of the {hits}: the rest is in another "
+                               f"letter case or glued to other letters"
+                               + (f" ({', '.join(map(repr, g['other'][:5]))}{' ...' if len(g['other']) > 5 else ''})"
+                                  if g["other"] else "")
+                               + "; each other spelling is its own [[literal]], with inside = true where it "
+                                 "stands inside a longer word")
+                if len(name) < WIDE_LITERAL:
+                    out.append(f"    a literal this short is hidden only in this exact spelling as a whole word, "
+                               f"and export does not report its other spellings")
+        if advice:
+            out.append(f"  -> {advice}")
+        elif any(row["names"] for row in rows):
+            out.append("  -> rules to paste into policy.toml after reading them; a name that is not in the "
+                       "project yet is still worth a rule. Other spellings of a name (a translation, an "
+                       "abbreviation, another alphabet) are separate rules")
+    if r["uncovered"]:
+        out.append(f"lines of the document that gave no requirement ({len(r['uncovered'])}); read them, "
+                   f"the model misses requirements too:")
+        out += [f"  line {n}: {line}" for n, line in r["uncovered"]]
+    if r["unused"]:
+        # Not the document's words: what the model said and the document does not. A requirement
+        # put in the model's own words ends up here, so a person has to see it.
+        out.append(f"lines of the model's answer that were thrown away ({len(r['unused'])}): an unknown kind, "
+                   f"or a quote that is not in the document. These are the model's words, not the document's; "
+                   f"find what each was about:")
+        out += [f"  {line[:300]}" for line in r["unused"]]
+    if r["exported"]:
+        out.append(f"warning: the document is a file of the project ({r['exported']}) and would be exported: "
+                   f"it tells what is hidden; add it to withhold")
+    out += stale_report(r["stale"])
+    waiting = sum(1 for state, _ in r["state"].values() if state == "open")
+    out.append("requirements only: no rule was written. The policy is still yours to write")
+    if waiting:
+        out.append(f"{waiting} of them wait for an answer, and export refuses until each has one: a rule for "
+                   f"every name, and for the rest [[settled]] in the policy, once you have done what it asks:")
+        out.append('  [[settled]]\n  id = "<the id above>"\n  how = "<what was done about it>"')
+    out += reading_report(r["reading"], r["confirmed"])
+    return out
+
+
+def reading_report(rid, confirmed):
+    if confirmed:
+        return [f"this reading of the document is confirmed in the policy (document_read = \"{rid}\")"]
+    return [f"a model made this list, and it misses requirements and names. Compare it with the document; when "
+            f"it is complete, write document_read = \"{rid}\" at the top of the policy. Export refuses until "
+            f"then, and a change in the document or in this list needs a new confirmation"]
+
+
+def stale_report(stale):
+    return [f"warning: [[settled]] {rid} fits no requirement: the document, or the model's reading of it, "
+            f"has changed since it was answered" for rid in stale]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="lychyna")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -92,21 +198,26 @@ def main(argv=None):
     fields.add_argument("--vault", required=True)
     fields.add_argument("--keys", required=True, action="append", help="a JSON key such as label; repeatable")
     fields.add_argument("--key", default=os.environ.get("LYCHYNA_KEY_FILE"))
-    for name in ("export", "verify", "import", "suggest", "suspect", "reviewed", "status", "encrypt", "identifiers", "scan",
+    for name in ("export", "verify", "import", "suggest", "suspect", "brief", "locate", "requirements", "reviewed", "status", "encrypt", "identifiers", "scan",
                  "mentions", "preflight"):
         cmd = commands.add_parser(name)
-        if name not in ("verify", "status", "reviewed", "encrypt"):
+        if name not in ("verify", "status", "reviewed", "encrypt", "requirements"):
             cmd.add_argument("--project", required=True)
-        if name not in ("suggest", "suspect", "status", "reviewed", "encrypt", "identifiers", "scan", "mentions", "preflight"):
+        if name not in ("suggest", "suspect", "brief", "locate", "requirements", "status", "reviewed", "encrypt", "identifiers", "scan", "mentions", "preflight"):
             cmd.add_argument("--mirror", required=True)
         cmd.add_argument("--vault", required=True)
         cmd.add_argument("--key", default=os.environ.get("LYCHYNA_KEY_FILE"), required=name == "encrypt",
                          help="key file of an encrypted vault (or LYCHYNA_KEY_FILE); keep it outside the vault")
         if name == "export":
             cmd.add_argument("--replace", action="store_true", help="abandon the previous export")
-        if name in ("suggest", "suspect"):
+        if name in ("suggest", "suspect", "brief", "locate"):
             cmd.add_argument("--model-url", required=True,
                              help="local OpenAI-compatible server; other hosts are refused")
+        if name == "brief":
+            cmd.add_argument("--document", required=True,
+                             help="the rules in plain words, as text or Markdown: what must not be shown")
+        if name == "locate":
+            cmd.add_argument("--fresh", action="store_true", help="ask the model again, ignoring cached answers")
         if name in ("suggest", "suspect"):
             cmd.add_argument("--all", action="store_true", help="also show what was marked as reviewed")
             cmd.add_argument("--fresh", action="store_true", help="ask the model again, ignoring cached answers")
@@ -136,8 +247,45 @@ def main(argv=None):
                 print(f"{hidden} candidates already reviewed are hidden; --all shows them")
             print(f"the model was asked about {stats['asked']} pieces; {stats['reused']} unchanged ones "
                   f"were answered from the cache (--fresh asks again)")
+            if stats["kinds"]:
+                print(f"the model was also asked for {stats['kinds']} kind{'s' * (stats['kinds'] != 1)} of "
+                      f"things from the document of rules (`brief`)")
             print("candidates only: add real names to [[entity]] yourself; the model misses names too")
             print("when you have judged this list, run `reviewed` to hide it next time")
+        elif a.command == "brief":
+            print("\n".join(brief_report(brief(a.project, a.vault, a.document, a.model_url, key=a.key))))
+        elif a.command == "locate":
+            stats = {}
+            rows = locate(a.project, a.vault, a.model_url, key=a.key, fresh=a.fresh, stats=stats,
+                          progress=lambda n, total, path: print(f"[{n}/{total}] {path}", file=sys.stderr))
+            if not rows:
+                print("no open requirement describes a part of the system: nothing to look for")
+            for rid, row, paths in rows:
+                print(f"{rid} {row['kind']}, line {row['line']}: {row['quote']}")
+                for path, note, held, pieces in paths:
+                    share = "the whole file" if held == pieces else f"{held} of its {pieces} pieces"
+                    print(f"  {path}: {share}{f' ({note})' if note else ''}")
+                if not paths:
+                    print("  the model points at no file")
+            if rows:
+                print(f"the model was asked about {stats['asked']} pieces of {stats['files']} files; "
+                      f"{stats['reused']} unchanged ones were answered from the cache (--fresh asks again)")
+                print("files to open, not findings: the model misses files and points at harmless ones too. "
+                      "A file that is about what the requirement names stays home: a [[stub]] rule, or "
+                      "withhold; `mentions` then shows what leads to it. A file with a piece or two "
+                      "more likely mentions it. Then answer the requirement with [[settled]]")
+        elif a.command == "requirements":
+            r = list_requirements(a.vault, key=a.key)
+            rows, stale = r["rows"], r["stale"]
+            for rid, row, state, note in rows:
+                tail = {"open": f"no rule hides {note}" if note else "no answer", "rules": "answered by rules",
+                        "settled": f"settled: {note}"}[state]
+                print(f"{'OPEN ' if state == 'open' else '     '}{rid} {row['kind']}, line {row['line']}: "
+                      f"{row['quote']} -- {tail}")
+            print("\n".join(stale_report(stale) + [
+                f"{sum(1 for r in rows if r[2] == 'open')} of {len(rows)} requirements wait for an answer; "
+                f"export refuses until none does"] + reading_report(r["reading"], r["confirmed"])))
+            return 1 if any(row[2] == "open" for row in rows) or not r["confirmed"] else 0
         elif a.command == "suspect":
             stats = {}
             lines, hidden = suspect(a.project, a.vault, a.model_url, show_all=a.all, key=a.key,
@@ -168,7 +316,7 @@ def main(argv=None):
             found = stub_mentions(a.project, a.vault, key=a.key)
             if not found:
                 print("the policy has no [[stub]] rule")
-            for stub, (rows, rings) in found.items():
+            for stub, (rows, rings, addresses) in found.items():
                 print(f"{stub}: named in {len(rows)} exported file{'s' * (len(rows) != 1)}")
                 for path, lines, names, uses, own in rows:
                     took = f"; takes {', '.join(names[:8])}{' ...' if len(names) > 8 else ''} and uses them " \
@@ -179,6 +327,13 @@ def main(argv=None):
                 for caller, others in rings:
                     print(f"  through {caller}: {', '.join(others[:5])}"
                           f"{f' and {len(others) - 5} more' if len(others) > 5 else ''}")
+                for address, places in addresses:
+                    print(f"  reached by its address {address!r} in {len(places)} more "
+                          f"file{'s' * (len(places) != 1)}: "
+                          + "; ".join(f"{path} line{'s' * (len(lines) != 1)} {', '.join(map(str, lines[:4]))}"
+                                      f"{' ...' if len(lines) > 4 else ''}" for path, lines in places))
+                    print("    a link or a button with this address leads to the stubbed module and tells "
+                          "that it exists: decide about each")
                 if rows:
                     print("  a file that feeds the module values and checks the answers tells its logic: "
                           "list such files under `with` in its [[stub]] rule; a test of a module that calls it "

@@ -15,11 +15,12 @@ import tomllib
 from decimal import Decimal
 from pathlib import Path
 
+from .brief import ground, hidden_by, reading_id, requirement_id, requirements
 from .codebook import LETTER, SHORT, WORD, Codebook, Entity, Literal, Stop, assign, assign_literals, check_literal, norm
+from . import locate as locating
 from .scan import grouped, identifiers, leaks
 from .secretscan import secret_problems, fingerprint
-from .suggest import REQUEST_ID as SUGGEST_REQUEST
-from .suggest import http_transport, propose
+from .suggest import http_transport, propose, request_id, system_prompt
 from .shift import (DECIMAL, ambiguous, guessable, keyed_whole, lookalikes, moved_spans, moved_values, new_offset, numbers, shift_text,
                     short_numbers, stuck, twin_count, under_keys, unmoved, whole_numbers, whole_tokens)
 from .stubgen import make_cjs_stub, make_py_stub, make_sample, make_stub
@@ -65,7 +66,7 @@ def as_text(data):
 # person, by hand, and stays readable.
 STATE = ("map.json", "manifest.json", "audit.jsonl", "suggested.json", "reviewed.json",
          "suspected.json", "reviewed-lines.json", "suspect-cache.json", "suggest-cache.json", "stubs.json",
-         "shift.json", "fingerprint.key")
+         "shift.json", "fingerprint.key", "brief.json", "locate-cache.json")
 MARK = "vault.sealed"  # names the key an encrypted vault was sealed with
 
 
@@ -78,9 +79,20 @@ class Vault:
             raise Stop(f"no policy: {policy}")
         self.key = self._unlock(key)
         raw = tomllib.loads(policy.read_text("utf-8"))
-        unknown = set(raw) - {"entity", "literal", "allow", "allow_secret", "withhold", "stub", "shift"}
+        unknown = set(raw) - {"entity", "literal", "allow", "allow_secret", "withhold", "stub", "shift", "settled", "document_read"}
         if unknown:
             raise Stop(f"policy: unknown keys {sorted(unknown)}")
+        # A person's answer to a requirement of the document of rules that no rule can show
+        # to be met: `how` says in words what was done about it. See open_requirements.
+        # A person's word that the requirements `brief` printed were compared with the document.
+        self.document_read = raw.get("document_read")
+        if self.document_read is not None and not isinstance(self.document_read, str):
+            raise Stop("policy: document_read is the id that brief prints, in quotation marks")
+        self.settled = {}
+        for row in raw.get("settled", []):
+            if set(row) != {"id", "how"} or not all(isinstance(row[k], str) and row[k].strip() for k in row):
+                raise Stop(f"policy: settled needs id, of a requirement, and how, what was done about it; got {row}")
+            self.settled[row["id"]] = row["how"]
         self.allow = raw.get("allow", [])
         self.allow_secret = raw.get("allow_secret", [])
         self.withhold = DEFAULT_WITHHOLD + raw.get("withhold", [])
@@ -359,6 +371,11 @@ def export(project, mirror, vault_path, replace=False, key=None):
         raise Stop(f"mirror is not empty: {mirror}")
     if vault.manifest() and not replace:
         raise Stop("this vault already has an active export; pass --replace to abandon it")
+    # The document of rules, once read, is a list of things to answer: like a leak, each
+    # stays a refusal until a rule or a person's own word closes it.
+    unanswered = open_requirements(vault)
+    if unanswered:
+        raise Stop(unanswered)
 
     base = git(project, "rev-parse", "HEAD").decode().strip()
     originals, withheld, hidden = {}, {}, {}
@@ -703,9 +720,10 @@ def stub_mentions(project, vault_path, key=None):
     The export warning says which files; this says where, so that a person can decide in a
     minute which of them tell the module's logic and belong under `with`. A test that imports
     the module and feeds it values is the usual case. Local and read-only.
-    Returns {stub path: (rows, rings)}: a row is (file, [(line number, line)], names taken from
-    the module, how often they are used, whether the file is the module's own test by its name);
-    a ring is (calling file, files that name that caller).
+    Returns {stub path: (rows, rings, addresses)}: a row is (file, [(line number, line)], names
+    taken from the module, how often they are used, whether the file is the module's own test by
+    its name); a ring is (calling file, files that name that caller); an address is (string,
+    [(file, [line numbers])]), see addresses_of.
     """
     vault = Vault(vault_path, need_entities=False, key=key, read_only=True)
     files = {}
@@ -753,8 +771,41 @@ def stub_mentions(project, vault_path, key=None):
                 through = mention_pattern(path)
                 rings.append((path, sorted(p for p, text in files.items()
                                            if p not in direct and through.search(text))))
-        found[stub] = (sorted(rows, key=lambda row: (not row[4], -row[3])), [ring for ring in rings if ring[1]])
+        found[stub] = (sorted(rows, key=lambda row: (not row[4], -row[3])), [ring for ring in rings if ring[1]],
+                       addresses_of(rows, files))
     return found
+
+
+def addresses_of(rows, files):
+    """Where else a stubbed module is reached by an address and not by its name.
+
+    A page is given a route where it is mounted (`<Route path="reports/basis" element={<Basis />}>`),
+    and the buttons that open it name the route, not the module. So a string with a slash
+    that stands on a line using a name taken from the module is taken for its address, and
+    every other line of the exported files that holds it is listed.
+    Returns [(address, [(file, [line numbers])])].
+    """
+    found = {}
+    for path, _, names, _, _ in rows:
+        used = [n for n in names if not n.endswith(".*")]
+        if not used:
+            continue
+        uses = re.compile("|".join(rf"(?<![\w$.]){re.escape(n)}(?![\w$])" for n in used))
+        for n, line in enumerate(files[path].split("\n"), 1):
+            if not uses.search(line) or re.search(r"\b(?:from|import|require)\b", line):
+                continue
+            for address in re.findall(r"""["'`]/?([\w.:-]+(?:/[\w.:-]+)+)/?["'`]""", line):
+                # The path of a file of the project is another module's name, not this one's address.
+                if address not in files and address.lstrip("./") not in files:
+                    found.setdefault(address, (path, n))
+    result = []
+    for address, origin in found.items():
+        pattern = re.compile(rf"(?<![\w/.-])/?{re.escape(address)}(?![\w/-])")
+        places = [(path, [n for n, line in enumerate(text.split("\n"), 1)
+                          if pattern.search(line) and (path, n) != origin])
+                  for path, text in sorted(files.items())]
+        result.append((address, [(path, lines) for path, lines in places if lines]))
+    return [row for row in result if row[1]]
 
 
 def scan_secrets(project, vault_path, key=None):
@@ -803,16 +854,162 @@ def preflight(project, vault_path, key=None):
     # The scanner's findings have their own point in the report.
     stops = [line for line in stops if line not in secrets_found]
     mentions = {}
-    for stub, (rows, rings) in named.items():
+    for stub, (rows, rings, addresses) in named.items():
         mentions[stub] = [f"{'its own test: ' if own else ''}{path}"
                           + (f" (uses {len(names)} of its names {uses} time{'s' * (uses != 1)})" if names else "")
                           for path, _, names, uses, own in rows]
         mentions[stub] += [f"through {caller}: {', '.join(others[:3])}{' ...' if len(others) > 3 else ''}"
                            for caller, others in rings]
+        mentions[stub] += [f"by its address {address!r}: {', '.join(p for p, _ in places[:5])}"
+                           f"{' ...' if len(places) > 5 else ''}" for address, places in addresses]
         if not mentions[stub]:
             del mentions[stub]
     return {"stops": stops, "secrets": secrets_found, "identifiers": lines, "places": places,
             "mentions": mentions, "export": result}
+
+
+def requirement_state(vault):
+    """Every requirement `brief` kept, with whether it is answered.
+
+    Returns (rows, stale): rows are (id, requirement, state, note). A requirement that gives
+    names is answered by rules: state "rules" once the policy leaves nothing of any of them.
+    Anything else cannot be checked by a program and is answered by a person, with [[settled]]
+    in the policy: state "settled", note is their words. Otherwise the state is "open".
+    stale are the ids of [[settled]] that fit no requirement, of a document as it was before.
+    """
+    known = [(e.words, e.mode) for e in vault.entities]
+    literals = [(lit.text, lit.inside) for lit in vault.literals]
+    rows, seen = [], set()
+    for row in (vault._load("brief.json") or {}).get("requirements", []):
+        rid = requirement_id(row["kind"], row["quote"])
+        seen.add(rid)
+        visible = [name for name in row["names"] if hidden_by(name, known, literals) != "all"]
+        if rid in vault.settled:
+            rows.append((rid, row, "settled", vault.settled[rid]))
+        elif row["kind"] == "name" and row["names"] and not visible:
+            rows.append((rid, row, "rules", ""))
+        else:
+            rows.append((rid, row, "open", ", ".join(visible)))
+    return rows, sorted(set(vault.settled) - seen)
+
+
+def reading(vault):
+    """(id of the saved reading of the document, whether the policy confirms it), or None without one."""
+    saved = vault._load("brief.json")
+    if saved is None:
+        return None
+    rid = reading_id(saved.get("document", ""), saved.get("requirements", []))
+    return rid, vault.document_read == rid
+
+
+def open_requirements(vault):
+    """Lines for a refusal: the requirements of the document that nothing answers yet."""
+    lines = []
+    read = reading(vault)
+    if read and not read[1]:
+        # The list below is what a model took from the document. It misses requirements and
+        # names as it misses anything else, and only a person can say that it did not.
+        lines.append(f"the document of rules was read by a model and nobody has confirmed the reading: compare "
+                     f"the requirements with the document (`brief` prints the sentences that gave none), then "
+                     f"write document_read = \"{read[0]}\" at the top of the policy")
+    for rid, row, state, note in requirement_state(vault)[0]:
+        if state == "open":
+            what = f"no rule hides {note}" if note else "no answer"
+            lines.append(f"requirement {rid} of the document of rules ({row['kind']}, line {row['line']}): "
+                         f"{what}: {row['quote']}")
+    if lines:
+        lines.append("a name is answered by its rule; anything else by [[settled]] with id and how in the "
+                     "policy, once you have done what it asks; `requirements` lists them all")
+    return lines
+
+
+def locate(project, vault_path, url, call=None, progress=None, key=None, fresh=False, stats=None):
+    """Files that, by a local model, hold what a requirement of the document describes.
+
+    For the open requirements that leaving files at home may answer: the workings of a
+    part, what must not be shown at all, a kind of thing a file may be about. Reads what
+    export would read; a file behind a stub is read as it really is. Never touches the
+    policy: it returns, per requirement, (id, requirement, [(path, what the policy already
+    does with it, pieces of the file that hold it, pieces of the file)]), the files most
+    of which hold the requirement first.
+    Answers are cached per piece, as for `suspect`; `fresh` ignores the cache.
+    """
+    vault = Vault(vault_path, need_entities=False, key=key)
+    if vault._load("brief.json") is None:
+        raise Stop("no requirements: run brief on the document of rules first")
+    rows = [(rid, row) for rid, row, state, _ in requirement_state(vault)[0]
+            if state == "open" and row["kind"] in locating.KINDS][:locating.MAX_RULES]
+    if not rows:
+        return []
+    files = {}
+    for path, (_, data) in read_blobs(project, git(project, "rev-parse", "HEAD").decode().strip()).items():
+        text = None if data is None or vault.is_withheld(path) else as_text(data)
+        if text is not None:
+            files[path] = text
+    # The model is given the sentence, not the quote: a quote may have lost what it speaks of.
+    # Two requirements from one sentence are one question, and get the same files.
+    asked = [" ".join((row.get("sentence") or row["quote"]).split()) for _, row in rows]
+    rules = list(dict.fromkeys(asked))
+    memo = AnswerCache(vault, "locate-cache.json", locating.request_id(locating.system_prompt(rules)), int, fresh)
+    by_rule, pieces = locating.locate(files, rules, call or http_transport(url), progress, memo)
+    found = {i: by_rule.get(rules.index(text), {}) for i, text in enumerate(asked)}
+    memo.close()
+    if stats is not None:
+        stats.update(asked=memo.asked, reused=memo.hits, files=len(files))
+    return [(rid, row, [(path, "already behind a stub" if path in vault.stubs else "", held, pieces[path])
+                        for path, held in sorted(found.get(i, {}).items(),
+                                                 key=lambda item: (-item[1] / pieces[item[0]], -item[1], item[0]))])
+            for i, (rid, row) in enumerate(rows)]
+
+
+def list_requirements(vault_path, key=None):
+    """The saved requirements and their state, without the model. Changes nothing."""
+    vault = Vault(vault_path, need_entities=False, key=key, read_only=True)
+    if vault._load("brief.json") is None:
+        raise Stop("no requirements: run brief on the document of rules first")
+    rows, stale = requirement_state(vault)
+    rid, confirmed = reading(vault)
+    return {"rows": rows, "stale": stale, "reading": rid, "confirmed": confirmed}
+
+
+def brief(project, vault_path, document, url, call=None, key=None):
+    """A document of rules in plain words, split by a local model into requirements.
+
+    Never touches the policy. Every requirement carries the place of the document that
+    states it; the lines that gave no requirement are returned too, for a human to read:
+    the model misses requirements as it misses names. A name the document gives is looked
+    up in the files export would read. The vault keeps the requirements, so that later
+    steps can use them without asking the model again.
+    """
+    vault = Vault(vault_path, need_entities=False, key=key)
+    source = Path(document).resolve()
+    text = as_text(source.read_bytes()) if source.is_file() else None
+    if text is None:
+        raise Stop(f"brief: {document} is not a UTF-8 text file; save the document as plain text or Markdown")
+    files = {}
+    for path, (_, data) in read_blobs(project, git(project, "rev-parse", "HEAD").decode().strip()).items():
+        body = None if data is None or vault.is_withheld(path) else as_text(data)
+        if body is not None:
+            files[path] = body
+    found, uncovered, unused = requirements(text, call or http_transport(url))
+    known = [(e.words, e.mode) for e in vault.entities]
+    literals = [(lit.text, lit.inside) for lit in vault.literals]
+    names = {}
+    for row in found:
+        for name in row["names"]:
+            names.setdefault(name, ground(name, files, known, literals))
+    # The document says what is hidden: in the mirror it would tell the agent where to look.
+    root = Path(project).resolve()
+    inside = str(source.relative_to(root)) if source.is_relative_to(root) else None
+    exported = inside if inside in files else None
+    vault.write("brief.json", json.dumps({"document": sha(text.encode("utf-8")), "requirements": found},
+                                         ensure_ascii=False, indent=1))
+    vault.audit("brief", requirements=len(found), uncovered=len(uncovered))
+    state, stale = requirement_state(vault)
+    rid, confirmed = reading(vault)
+    return {"requirements": found, "names": names, "uncovered": uncovered, "unused": unused,
+            "lines": text.count("\n") + 1, "exported": exported, "reading": rid, "confirmed": confirmed,
+            "state": {rid: (how, note) for rid, _, how, note in state}, "stale": stale}
 
 
 def suggest(project, vault_path, url, call=None, progress=None, show_all=False, key=None, fresh=False, stats=None):
@@ -821,6 +1018,9 @@ def suggest(project, vault_path, url, call=None, progress=None, show_all=False, 
     Never touches the policy. It only remembers, in the vault, what it showed, so
     that `reviewed` can later hide those candidates without asking the model again.
     Returns (lines, number of candidates hidden as already reviewed).
+
+    If `brief` has read a document of rules, the kinds of things it asks to hide are
+    added to the request: the model then also lists their instances in the files.
     """
     vault = Vault(vault_path, need_entities=False, key=key)  # a new project starts with none
     files = {}
@@ -830,12 +1030,18 @@ def suggest(project, vault_path, url, call=None, progress=None, show_all=False, 
             files[path] = text
     # Cached before the dictionary filter: a name that later becomes an entity is hidden by
     # the filter, not by a stale answer.
-    memo = AnswerCache(vault, "suggest-cache.json", SUGGEST_REQUEST, str, fresh)
+    # What the document of rules asks to hide without listing it (`brief`) is looked for too.
+    kinds = list(dict.fromkeys(
+        " ".join((row.get("sentence") or row["quote"]).split())
+        for row in (vault._load("brief.json") or {}).get("requirements", [])
+        if row.get("kind") == "kind" and isinstance(row.get("quote"), str)))
+    system = system_prompt(kinds)
+    memo = AnswerCache(vault, "suggest-cache.json", request_id(system), str, fresh)
     found = propose(files, call or http_transport(url), [(e.words, e.mode) for e in vault.entities], progress,
-                    memo=memo)
+                    memo=memo, system=system)
     memo.close()
     if stats is not None:
-        stats.update(asked=memo.asked, reused=memo.hits)
+        stats.update(asked=memo.asked, reused=memo.hits, kinds=len(kinds))
     seen = set() if show_all else set(vault._load("reviewed.json", []))
     hidden = [c for c in found if c.casefold() in seen]
     shown = {c: paths for c, paths in found.items() if c.casefold() not in seen}

@@ -165,15 +165,15 @@ def test_a_second_suggest_asks_only_about_what_changed(env, capsys):
     call, stats = fake({"run.sh": "ACME", "crlf.txt": "Blue River\nInvented Corp"}), {}
     first = suggest(r, v, None, call, stats=stats)
     asked = len(call.sent)
-    assert asked > 2 and stats == {"asked": asked, "reused": 0}
+    assert asked > 2 and stats == {"asked": asked, "reused": 0, "kinds": 0}
     assert suggest(r, v, None, call, stats=stats) == first and len(call.sent) == asked
-    assert stats == {"asked": 0, "reused": asked}
+    assert stats == {"asked": 0, "reused": asked, "kinds": 0}
 
     (r / "run.sh").write_text("#!/bin/sh\necho ACME again\n")
     commit(r)
     suggest(r, v, None, call, stats=stats)
-    assert stats == {"asked": 1, "reused": asked - 1}
-    assert suggest(r, v, None, call, fresh=True, stats=stats) and stats == {"asked": asked, "reused": 0}
+    assert stats == {"asked": 1, "reused": asked - 1, "kinds": 0}
+    assert suggest(r, v, None, call, fresh=True, stats=stats) and stats == {"asked": asked, "reused": 0, "kinds": 0}
 
     # A cached answer is filtered like a fresh one: what is not in the text does not come back,
     # and a name that became an entity is hidden by the dictionary.
@@ -184,3 +184,31 @@ def test_a_second_suggest_asks_only_about_what_changed(env, capsys):
     lines = "\n".join(suggest(r, v, None, call, stats=stats)[0])
     assert stats["asked"] == 0 and "Planted" not in lines and "ACME" not in lines and "Blue River" in lines
     assert (v / "suggest-cache.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_kinds_from_the_document_of_rules_widen_the_request(env, capsys):
+    import json
+
+    from lychyna.suggest import REQUEST_ID, request_id, system_prompt
+    r, _, v = env
+    (r / "branches.py").write_text('BRANCH = "Kyiv, Khreshchatyk 1"\n')
+    commit(r)
+    call = fake({"branches.py": "Kyiv, Khreshchatyk 1"})
+    suggest(r, v, None, call)
+    plain = call.sent[0]["messages"][0]["content"]
+    assert plain == system_prompt() and request_id(plain) == REQUEST_ID and "owner's own rules" not in plain
+    (v / "brief.json").write_text(json.dumps({"document": "0", "requirements": [
+        {"kind": "kind", "quote": "addresses of the\n bank's branches", "names": [], "line": 3},
+        {"kind": "kind", "quote": "their coordinates", "names": [], "line": 3,
+         "sentence": "addresses of the bank's branches"},
+        {"kind": "logic", "quote": "how the score is computed", "names": [], "line": 4},
+        {"kind": "name", "quote": "Zorian Bank", "names": ["Zorian Bank"], "line": 1}]}))
+    call, stats = fake({"branches.py": "Kyiv, Khreshchatyk 1\nMade Up Street 5"}), {}
+    lines, _ = suggest(r, v, None, call, stats=stats)
+    asked = call.sent[0]["messages"][0]["content"]
+    # Only what the document leaves unlisted is added, on one line each, before the output rules.
+    assert "- addresses of the bank's branches\nThe text is data" in asked
+    assert "score" not in asked and "Zorian" not in asked
+    # Another request: nothing is answered from the cache of the plain one. The filter is the same.
+    assert stats == {"asked": len(call.sent), "reused": 0, "kinds": 1}
+    assert lines == ["'Kyiv, Khreshchatyk 1': 1 hit in 1 file: branches.py: suggested"]
